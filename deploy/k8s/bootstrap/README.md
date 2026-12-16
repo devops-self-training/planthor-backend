@@ -107,5 +107,10 @@ or `x86-64-v3` (otherwise `mongodb-0` crash-loops with `Illegal instruction`).
 | `GHCR_PULL_USERNAME`, `GHCR_PULL_TOKEN`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MEDIATR_LICENSE_KEY`, `KEYCLOAK_CLIENT_SECRET`, `STRAVA_*` | secret | same as production (or staging-specific values) |
 | `ARGOCD_SERVER` | variable (optional) | default `argocd-server.argocd.svc.cluster.local` |
 
+Keep these values in `deploy/env/staging.env` (gitignored, template
+`deploy/env/staging.env.example`, back it up in a password manager) and push them with
+`./deploy/k8s/scripts/sync-github-env.sh staging`. GitHub secrets are write-only, so
+that file is the only readable copy.
+
 `MONGODB_CONNECTION_STRING` is **not** used by staging: the connection string to
 `mongodb-0.mongodb` is built from `MONGO_ROOT_PASSWORD`.
