@@ -96,7 +96,8 @@ deploy/                     # all DevOps files — see deploy/README.md
 ├── docker-compose/         # local infra: compose.yaml, keycloak/realms, quartz schema
 └── k8s/
     ├── base/               # raw Kubernetes manifests (+ Quartz PostgreSQL)
-    ├── overlays/homelab/   # what Argo CD deploys (ConfigMap, Ingress, ServiceMonitor, dashboard)
+    ├── components/         # kustomize Components: common config, monitoring, mongodb
+    ├── overlays/           # what Argo CD deploys: production/, staging/
     ├── argocd/             # Argo CD AppProject + Application
     ├── bootstrap/          # one-time cluster admin setup
     ├── scripts/            # create-secrets.sh
@@ -513,7 +514,7 @@ waits for **approval** on the `production` GitHub environment.
 | --- | --- |
 | Image | `ghcr.io/devops-self-training/planthor-backend` (private GHCR) |
 | Cluster | Talos on Proxmox, namespace `planthor-backend` (Pod Security `restricted`) |
-| GitOps | Argo CD app `planthor-backend`, project `planthor`, path `deploy/k8s/overlays/homelab` |
+| GitOps | Argo CD app `planthor-backend`, project `planthor`, path `deploy/k8s/overlays/production` |
 | Ingress | `api.planthor.space` (ingress-nginx; legacy `planthor-api.honle.fun` during cutover) |
 | Health | `/v1/healthz` on port 8080 (liveness, readiness, startup probes) |
 | Metrics | Prometheus `/metrics` on port 9464, scraped via `ServiceMonitor`; Grafana dashboard ConfigMap |

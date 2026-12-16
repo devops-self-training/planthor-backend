@@ -66,7 +66,8 @@ real secrets. Gitleaks config is in `.gitleaks.toml`.
 
 Configuration keys use `Section:Key` in JSON and `Section__Key` as env vars.
 When adding a setting, update `appsettings.json`, `.env.example`, the README
-config table, and `deploy/k8s/overlays/homelab/configmap.yaml` (or
+config table, and `deploy/k8s/components/common/common.env` (shared) or
+`deploy/k8s/overlays/<env>/config.env` (per environment) (or
 `deploy/k8s/scripts/create-secrets.sh` +
 the workflow env if it is secret).
 
@@ -77,13 +78,18 @@ under `deploy/`; see [`deploy/README.md`](deploy/README.md).
 
 - `deploy/docker-compose/`: local dev infrastructure (Mongo, Quartz Postgres, Keycloak).
 - `deploy/k8s/base/`: raw manifests with nothing cluster-specific (no namespace,
-  hosts or env values). `deploy/k8s/overlays/homelab/` adds namespace, ConfigMap,
-  Ingress and the image tag; Argo CD deploys the overlay.
+  hosts or env values). `deploy/k8s/components/` holds opt-in kustomize Components:
+  `common` (shared ConfigMap keys), `monitoring` (ServiceMonitor + Grafana dashboard,
+  production only), `mongodb` (in-cluster single-node replica set, staging only).
+  `deploy/k8s/overlays/production/` and `deploy/k8s/overlays/staging/` add namespace,
+  Ingress, env-specific `config.env`, the image tag and pick components; Argo CD
+  deploys the overlays.
 - `deploy/k8s/base/postgres/`: in-cluster Quartz PostgreSQL (StatefulSet,
   sync-wave -1). `quartz-schema.sql` must stay byte-identical to
   `deploy/docker-compose/quartz/tables_postgres.sql` (CI checks with `cmp`).
-- `deploy/k8s/argocd/application.yaml`: the Argo CD Application (applied by
-  Pre-deploy with `argocd app create --upsert -f`), **not** part of any kustomization.
+- `deploy/k8s/argocd/application.yaml` / `application-staging.yaml`: the Argo CD
+  Applications (upserted by Deploy / Pre-deploy with `argocd app create --upsert -f`),
+  **not** part of any kustomization.
 - `deploy/k8s/bootstrap/`: one-time admin setup, **not** synced by Argo CD.
 - Secrets are never in git; they are created by
   `deploy/k8s/scripts/create-secrets.sh`.
@@ -98,8 +104,9 @@ Workflows (`.github/workflows/`):
 |---|---|---|
 | `ci-build-test.yml` | PR, manual, `workflow_call` | build + test only |
 | `ci-docker-build.yml` | PR | Docker build via `build-image.yml`, no push |
+| `validate-manifests.yml` | `workflow_call` only | Quartz schema `cmp`, kustomize + kubeconform every overlay |
 | `build-image.yml` | `workflow_call` only | Docker build, `push: false` (cache warm-up) or `push: true` |
-| `cd-pre-deploy.yml` | push to `main` | test ∥ image cache warm-up, validate manifests, push image (`<sha>`, `latest`) after tests; no cluster access |
+| `cd-pre-deploy.yml` | push to `main` | test ∥ image cache warm-up, validate manifests, push image (`<sha>`, `latest`) after tests, then auto-deploy to staging (`planthor-backend-staging`, environment `staging`, no approval) |
 | `cd-release.yml` | push tag `vX.Y.Z` (on `main`) | verify tag, retag image `<sha>` → `vX.Y.Z`, GitHub Release, call Deploy |
 | `cd-deploy.yml` | called by Release / manual (rollback) | **`production` approval** → secrets, upsert app, pin revision + image to tag → sync → wait healthy |
 

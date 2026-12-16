@@ -1,0 +1,9 @@
+# Lightweight in-cluster MongoDB (single-node replica set `rs0`), sync-wave -1 so it is
+# ready before the API. Needs the `mongodb` Secret (create-secrets.sh, MONGO_ROOT_PASSWORD).
+# Used by staging; production uses an external MongoDB.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - service.yaml
+  - statefulset.yaml
+  - networkpolicy.yaml

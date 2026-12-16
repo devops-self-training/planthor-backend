@@ -20,7 +20,8 @@ release tag (`vX.Y.Z`), and every deploy waits for a reviewer to approve it on t
 ```
 merge PR to main ──► Pre-deploy (cd-pre-deploy.yml)
                        test, validate manifests, push image :<sha>
-                       nothing is deployed
+                       auto-deploy to STAGING (planthor-backend-staging, no approval)
+                       production is not touched
 
 push tag v1.4.0 ───► Release (cd-release.yml)
                        1. verify     tag is SemVer, commit is on main
@@ -55,8 +56,9 @@ Bump rules:
 - **MINOR**: new backward-compatible feature.
 - **PATCH**: bug fix, config or manifest change only.
 
-Pre-releases deploy to the same `production` environment; there is no staging
-environment yet.
+Pre-releases deploy to the same `production` environment. Every merge to `main` is
+already running on staging (`https://staging-api.planthor.space`) before you tag it;
+check it there first.
 
 Rules enforced by the Release workflow:
 
@@ -194,7 +196,8 @@ waiting for approval.
 | `ci-build-test.yml` | PR, manual, `workflow_call` | `ubuntu-latest` | no |
 | `ci-docker-build.yml` | PR | `ubuntu-latest` | no |
 | `build-image.yml` | `workflow_call` (Pre-deploy, Release, PR check) | `ubuntu-latest` | no |
-| `cd-pre-deploy.yml` | push to `main`, manual | `ubuntu-latest` | no |
+| `validate-manifests.yml` | `workflow_call` (Pre-deploy) | `ubuntu-latest` | no |
+| `cd-pre-deploy.yml` | push to `main`, manual | `ubuntu-latest`; `deploy-staging` on `homelab-runner` | staging only, no approval |
 | `cd-release.yml` | push tag `v*.*.*` | `ubuntu-latest` | no (calls Deploy) |
 | `cd-deploy.yml` | called by Release, manual (`version` input) | `homelab-runner` | yes, after approval |
 

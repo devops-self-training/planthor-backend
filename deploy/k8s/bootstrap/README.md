@@ -61,3 +61,51 @@ mc admin policy attach lab planthor-avatars-rw --user planthor-backend
 | `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | secret | from step 3 |
 | `QUARTZ_DB_PASSWORD` (letters/digits), `MONGODB_CONNECTION_STRING`, `MEDIATR_LICENSE_KEY`, `KEYCLOAK_CLIENT_SECRET`, `STRAVA_*` | secret | app config |
 | `ARGOCD_SERVER` | variable (optional) | default `argocd-server.argocd.svc.cluster.local` |
+
+## 5. Staging environment (`planthor-backend-staging`)
+
+Deployed automatically by `cd-pre-deploy.yml` on every push to `main`. Same cluster,
+own namespace, own Argo CD app `planthor-backend-staging`, in-cluster MongoDB.
+
+```bash
+# 5.1 Namespace + namespace-scoped deployer (separate token from production)
+kubectl apply -f deploy/k8s/bootstrap/deployer-rbac-staging.yaml
+kubectl -n planthor-backend-staging get secret planthor-deployer-token -o jsonpath='{.data.token}' | base64 -d   # -> staging KUBE_TOKEN
+kubectl -n planthor-backend-staging get secret planthor-deployer-token -o jsonpath='{.data.ca\.crt}'             # -> staging KUBE_CA
+
+# 5.2 Argo CD: AppProject now also allows the staging namespace
+kubectl apply -n argocd -f deploy/k8s/argocd/appproject.yaml
+kubectl -n argocd edit cm argocd-rbac-cm
+#   p, role:planthor-ci, applications, *, planthor/planthor-backend-staging, allow
+
+# 5.3 MinIO: staging bucket, granted to the existing planthor-backend user
+mc mb --ignore-existing lab/planthor-avatars-staging
+mc anonymous set download lab/planthor-avatars-staging/avatars
+cat > /tmp/planthor-avatars.json <<'JSON'
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+  "Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],
+  "Resource":["arn:aws:s3:::planthor-avatars/*","arn:aws:s3:::planthor-avatars-staging/*"]}]}
+JSON
+mc admin policy create lab planthor-avatars-rw /tmp/planthor-avatars.json   # updates the policy
+```
+
+5.4 DNS: point `staging-api.planthor.space` at the ingress (Cloudflare, like `api.planthor.space`).
+Strava: the app's *Authorization Callback Domain* must accept `staging-api.planthor.space`.
+
+5.5 MongoDB image `mongo:8.3` needs AVX: the Talos VMs' Proxmox CPU type must be `host`
+or `x86-64-v3` (otherwise `mongodb-0` crash-loops with `Illegal instruction`).
+
+5.6 GitHub: create the environment `staging`
+(Settings → Environments, **no** required reviewers, deployment branch `main` only):
+
+| Name | Kind | Value |
+|---|---|---|
+| `KUBE_TOKEN`, `KUBE_CA` | secret | from 5.1 (staging token, not the production one) |
+| `ARGOCD_AUTH_TOKEN` | secret | same `planthor-ci` token as production |
+| `MONGO_ROOT_PASSWORD` | secret | letters/digits, e.g. `openssl rand -hex 24`. Used only on first init of the Mongo volume |
+| `QUARTZ_DB_PASSWORD` (letters/digits) | secret | new value for staging |
+| `GHCR_PULL_USERNAME`, `GHCR_PULL_TOKEN`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MEDIATR_LICENSE_KEY`, `KEYCLOAK_CLIENT_SECRET`, `STRAVA_*` | secret | same as production (or staging-specific values) |
+| `ARGOCD_SERVER` | variable (optional) | default `argocd-server.argocd.svc.cluster.local` |
+
+`MONGODB_CONNECTION_STRING` is **not** used by staging: the connection string to
+`mongodb-0.mongodb` is built from `MONGO_ROOT_PASSWORD`.
