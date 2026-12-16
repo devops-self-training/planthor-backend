@@ -62,6 +62,10 @@ mc admin policy attach lab planthor-avatars-rw --user planthor-backend
 | `QUARTZ_DB_PASSWORD` (letters/digits), `MONGODB_CONNECTION_STRING`, `MEDIATR_LICENSE_KEY`, `KEYCLOAK_CLIENT_SECRET`, `STRAVA_*` | secret | app config |
 | `ARGOCD_SERVER` | variable (optional) | default `argocd-server.argocd.svc.cluster.local` |
 
+Keep the secret values in `deploy/env/production.env` (gitignored, template
+`deploy/env/production.env.example`) and push them with
+`./deploy/k8s/scripts/sync-github-env.sh production`.
+
 ## 5. Staging environment (`planthor-backend-staging`)
 
 Deployed automatically by `cd-pre-deploy.yml` on every push to `main`. Same cluster,
