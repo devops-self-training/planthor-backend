@@ -69,7 +69,9 @@ Keep the secret values in `deploy/env/production.env` (gitignored, template
 ## 5. Staging environment (`planthor-backend-staging`)
 
 Deployed automatically by `cd-pre-deploy.yml` on every push to `main`. Same cluster,
-own namespace, own Argo CD app `planthor-backend-staging`, in-cluster MongoDB.
+own namespace, own Argo CD app `planthor-backend-staging`. MongoDB: the production
+Atlas cluster, databases `planthordb_staging` and `strava_activity_sync_adapter_db_staging`
+(`overlays/staging/config.env`).
 
 ```bash
 # 5.1 Namespace + namespace-scoped deployer (separate token from production)
@@ -96,8 +98,9 @@ mc admin policy create lab planthor-avatars-rw /tmp/planthor-avatars.json   # up
 5.4 DNS: point `staging-api.planthor.space` at the ingress (Cloudflare, like `api.planthor.space`).
 Strava: the app's *Authorization Callback Domain* must accept `staging-api.planthor.space`.
 
-5.5 MongoDB image `mongo:8.3` needs AVX: the Talos VMs' Proxmox CPU type must be `host`
-or `x86-64-v3` (otherwise `mongodb-0` crash-loops with `Illegal instruction`).
+5.5 MongoDB Atlas: create a database user for staging with `readWrite` on
+`planthordb_staging` and `strava_activity_sync_adapter_db_staging` only, so staging
+cannot touch production data. Its connection string is `MONGODB_CONNECTION_STRING`.
 
 5.6 GitHub: create the environment `staging`
 (Settings → Environments, **no** required reviewers, deployment branch `main` only):
@@ -106,7 +109,7 @@ or `x86-64-v3` (otherwise `mongodb-0` crash-loops with `Illegal instruction`).
 |---|---|---|
 | `KUBE_TOKEN`, `KUBE_CA` | secret | from 5.1 (staging token, not the production one) |
 | `ARGOCD_AUTH_TOKEN` | secret | same `planthor-ci` token as production |
-| `MONGO_ROOT_PASSWORD` | secret | letters/digits, e.g. `openssl rand -hex 24`. Used only on first init of the Mongo volume |
+| `MONGODB_CONNECTION_STRING` | secret | staging Atlas user from 5.5 (same cluster as production) |
 | `QUARTZ_DB_PASSWORD` (letters/digits) | secret | new value for staging |
 | `GHCR_PULL_USERNAME`, `GHCR_PULL_TOKEN`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MEDIATR_LICENSE_KEY`, `KEYCLOAK_CLIENT_SECRET`, `STRAVA_*` | secret | same as production (or staging-specific values) |
 | `ARGOCD_SERVER` | variable (optional) | default `argocd-server.argocd.svc.cluster.local` |
@@ -116,5 +119,3 @@ Keep these values in `deploy/env/staging.env` (gitignored, template
 `./deploy/k8s/scripts/sync-github-env.sh staging`. GitHub secrets are write-only, so
 that file is the only readable copy.
 
-`MONGODB_CONNECTION_STRING` is **not** used by staging: the connection string to
-`mongodb-0.mongodb` is built from `MONGO_ROOT_PASSWORD`.

@@ -36,7 +36,6 @@ rules:
       - ghcr-pull-secret
       - planthor-backend-secrets
       - quartz-postgres
-      - mongodb
     verbs: ["get", "patch", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

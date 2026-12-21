@@ -4,7 +4,7 @@
 # which pins the revision to the commit SHA and the image to its digest.
 #
 # Differences from production:
-#   - in-cluster single-node MongoDB (components/mongodb), instead of an external MongoDB
+#   - same MongoDB Atlas cluster as production, separate databases (config.env)
 #   - 1 API replica, no PodDisruptionBudget, no monitoring component
 #   - host staging-api.planthor.space, bucket planthor-avatars-staging
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -16,7 +16,6 @@ resources:
   - ingress.yaml     # staging-api.planthor.space
 components:
   - ../../components/common
-  - ../../components/mongodb   # lightweight in-cluster MongoDB
 configMapGenerator:
   # Shared keys are merged in by components/common.
   # Hash suffix on purpose: a config change rolls the Deployment.

@@ -189,8 +189,8 @@ jobs:
           NAMESPACE: ${{ env.APP_NAMESPACE }}
           GHCR_USERNAME: ${{ secrets.GHCR_PULL_USERNAME }}
           GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
-          # In-cluster MongoDB: the script builds the connection string from this.
-          MONGO_ROOT_PASSWORD: ${{ secrets.MONGO_ROOT_PASSWORD }}
+          # Same MongoDB cluster as production; staging databases are set in config.env.
+          ConnectionStrings__PlanthorDbContext: ${{ secrets.MONGODB_CONNECTION_STRING }}
           QUARTZ_DB_PASSWORD: ${{ secrets.QUARTZ_DB_PASSWORD }}
           MediatR__LicenseKey: ${{ secrets.MEDIATR_LICENSE_KEY }}
           Authentication__Keycloak__ClientSecret: ${{ secrets.KEYCLOAK_CLIENT_SECRET }}
@@ -201,10 +201,6 @@ jobs:
           Strava__WebhookVerifyToken: ${{ secrets.STRAVA_WEBHOOK_VERIFY_TOKEN }}
           Strava__StateEncryptionKey: ${{ secrets.STRAVA_STATE_ENCRYPTION_KEY }}
         run: |
-          if [[ -z "$MONGO_ROOT_PASSWORD" ]]; then
-            echo "::error::MONGO_ROOT_PASSWORD is not set in the staging environment"
-            exit 1
-          fi
           ./deploy/k8s/scripts/create-secrets.sh
 
       - name: Upsert Argo CD application

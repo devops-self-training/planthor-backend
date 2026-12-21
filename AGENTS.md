@@ -80,7 +80,7 @@ under `deploy/`; see [`deploy/README.md`](deploy/README.md).
 - `deploy/k8s/base/`: raw manifests with nothing cluster-specific (no namespace,
   hosts or env values). `deploy/k8s/components/` holds opt-in kustomize Components:
   `common` (shared ConfigMap keys), `monitoring` (ServiceMonitor + Grafana dashboard,
-  production only), `mongodb` (in-cluster single-node replica set, staging only).
+  production only).
   `deploy/k8s/overlays/production/` and `deploy/k8s/overlays/staging/` add namespace,
   Ingress, env-specific `config.env`, the image tag and pick components; Argo CD
   deploys the overlays.

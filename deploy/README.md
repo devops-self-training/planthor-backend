@@ -40,15 +40,14 @@ deploy/
 │   │       └── quartz-schema.sql  # byte-identical copy of docker-compose/quartz/tables_postgres.sql
 │   ├── components/              # kustomize Components, picked per overlay
 │   │   ├── common/              # common.env: ConfigMap keys shared by all environments
-│   │   ├── monitoring/          # ServiceMonitor + Grafana dashboard (production only)
-│   │   └── mongodb/             # lightweight MongoDB 8.3, single-node replica set, Longhorn 2Gi (staging)
+│   │   └── monitoring/          # ServiceMonitor + Grafana dashboard (production only)
 │   ├── overlays/
 │   │   ├── production/          # release tags; components: common, monitoring
 │   │   │   ├── kustomization.yaml  # namespace, image tag, ../../base
 │   │   │   ├── namespace.yaml
 │   │   │   ├── config.env       # env-specific ConfigMap keys
 │   │   │   └── ingress.yaml     # nginx, HTTP only (no cert-manager in the cluster)
-│   │   └── staging/             # every push to main; components: common, mongodb
+│   │   └── staging/             # every push to main; components: common
 │   │       ├── kustomization.yaml  # namespace planthor-backend-staging, 1 replica, no PDB
 │   │       ├── namespace.yaml
 │   │       ├── config.env
@@ -62,7 +61,7 @@ deploy/
 │   │   ├── deployer-rbac.yaml
 │   │   └── deployer-rbac-staging.yaml
 │   └── scripts/
-│       └── create-secrets.sh    # ghcr-pull-secret, quartz-postgres, mongodb (staging), planthor-backend-secrets
+│       └── create-secrets.sh    # ghcr-pull-secret, quartz-postgres, planthor-backend-secrets
 ```
 
 Only `k8s/overlays/production` and `k8s/overlays/staging` (and the `base` and `components` they include) are synced by Argo CD;
@@ -133,8 +132,8 @@ database itself. PostgreSQL only reads it when the volume is first initialised;
 to rotate it later, run `ALTER USER quartz PASSWORD '...'` in the pod as well.
 
 In production, MongoDB and Keycloak are **not** deployed by these manifests. They must
-already exist and be reachable from the cluster. Staging runs its own MongoDB
-(see [Staging](#staging)).
+already exist and be reachable from the cluster. Staging uses the same MongoDB
+cluster with its own databases (see [Staging](#staging)).
 
 ### Creating secrets locally
 
@@ -181,7 +180,7 @@ the GitHub values.
 | Argo CD app | `planthor-backend-staging` (`k8s/argocd/application-staging.yaml`, path `k8s/overlays/staging`) |
 | Ingress | `staging-api.planthor.space` |
 | Image | `ghcr.io/devops-self-training/planthor-backend@<digest>` of the commit (tags `<sha>`, `sha-<short>`, `main`, `latest`) |
-| MongoDB | in-cluster `mongodb-0` (mongo 8.3, single-node replica set `rs0`, auth + key file, Longhorn 2Gi) |
+| MongoDB | production Atlas cluster, databases `planthordb_staging` + `strava_activity_sync_adapter_db_staging` (`MongoDb__DatabaseName`, `Strava__DatabaseName`) |
 | Quartz | own `quartz-postgres` (same base manifests as production) |
 | Avatars | MinIO bucket `planthor-avatars-staging` |
 | GitHub environment | `staging` (secrets: see [`k8s/bootstrap/README.md`](k8s/bootstrap/README.md#5-staging-environment-planthor-backend-staging)) |
@@ -192,19 +191,9 @@ Pushes touching only `deploy/`, `.github/`, `.agents/` or `*.md` skip the build 
 redeploy the current `main` image with the new manifests. Roll back by reverting
 on `main`; re-run (Actions → Pre-deploy → Run workflow on `main`) to force a rebuild.
 
-MongoDB notes:
-
-- A replica set is required: the EF Core MongoDB provider uses transactions in
-  `SaveChanges` (docker-compose and ApiTests run `--replSet rs0` for the same reason).
-  The pod's `postStart` hook runs `rs.initiate()` once.
-- Root user `root` / `MONGO_ROOT_PASSWORD` is created only on an empty volume. To
-  rotate: `db.getSiblingDB("admin").changeUserPassword("root", "...")` in the pod,
-  then update the GitHub secret. The key file is derived from the password, so a
-  rotation also changes it (harmless for a single member).
-- Data lives in PVC `data-mongodb-0`; delete it to reset staging data.
-- Shell: `kubectl -n planthor-backend-staging exec -it mongodb-0 -- mongosh -u root -p --authenticationDatabase admin`
-- Backup: `kubectl -n planthor-backend-staging exec mongodb-0 -- sh -c 'mongodump -u root -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive' > staging.archive`
-- Needs a CPU with AVX (Proxmox CPU type `host` / `x86-64-v3`).
+Staging shares the production MongoDB cluster: keep `MongoDb__DatabaseName` and
+`Strava__DatabaseName` in `k8s/overlays/staging/config.env` pointing at staging
+databases, and give staging its own Atlas user limited to them.
 
 ## Quartz PostgreSQL
 
