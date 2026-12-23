@@ -22,7 +22,7 @@ spec:
   source:
     repoURL: https://github.com/devops-self-training/planthor-backend.git
     targetRevision: main
-    path: deploy/k8s/overlays/homelab
+    path: deploy/k8s/overlays/production
     kustomize:
       images:
         - ghcr.io/devops-self-training/planthor-backend:latest

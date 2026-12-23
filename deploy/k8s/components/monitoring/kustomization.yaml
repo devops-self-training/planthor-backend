@@ -1,0 +1,18 @@
+# Prometheus scrape + Grafana dashboard (kube-prometheus-stack in `monitoring`).
+# Production only: the dashboard ConfigMap has a fixed name/UID and the Grafana sidecar
+# loads it from every namespace, so a second copy would clash.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - servicemonitor.yaml
+# The Grafana sidecar loads every ConfigMap labelled grafana_dashboard=1 in any namespace.
+# Fixed name so edits replace it in place.
+# JSON is generated: edit deploy/k8s/tools/grafana/generate-dashboard.py and rerun it.
+configMapGenerator:
+  - name: planthor-backend-grafana-dashboard
+    files:
+      - dashboards/planthor-backend.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"

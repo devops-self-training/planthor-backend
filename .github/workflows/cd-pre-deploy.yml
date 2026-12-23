@@ -1,14 +1,16 @@
 name: Pre-deploy
 
-# Main-only. Build/test (reuses ci-build-test.yml), validate manifests and publish the
-# image to GHCR (tags: full SHA, sha-<short>, main, latest). The Docker build runs in
-# parallel with the tests (cache warm-up); the push happens only after tests pass. Nothing touches the cluster:
-# production rollouts only happen from a release tag (cd-release.yml), behind the
+# Main-only. Build/test (reuses ci-build-test.yml), validate manifests, publish the
+# image to GHCR (tags: full SHA, sha-<short>, main, latest) and deploy it to STAGING
+# (namespace planthor-backend-staging, https://staging-api.planthor.space, Argo CD app
+# planthor-backend-staging; `staging` environment, no approval). The Docker build runs in
+# parallel with the tests (cache warm-up); the push happens only after tests pass.
+# Production rollouts only happen from a release tag (cd-release.yml), behind the
 # `production` environment approval.
 #
 # Pushes that only touch deploy/, .github/, .agents/ or *.md skip test + image build;
-# manifests are still validated. cd-release.yml builds the image itself if a tagged
-# commit has none.
+# manifests are still validated and staging is redeployed with the current `main` image.
+# cd-release.yml builds the image itself if a tagged commit has none.
 
 on:
   push:
@@ -23,9 +25,7 @@ concurrency:
 
 env:
   IMAGE_NAME: ghcr.io/devops-self-training/planthor-backend
-  APP_NAME: planthor-backend
-  APP_NAMESPACE: planthor-backend
-  MANIFEST_PATH: deploy/k8s/overlays/homelab
+  IMAGE_REPO: devops-self-training/planthor-backend
 
 jobs:
   changes:
@@ -71,29 +71,9 @@ jobs:
 
   validate-manifests:
     name: Validate k8s manifests
-    runs-on: ubuntu-latest
+    uses: ./.github/workflows/validate-manifests.yml
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Quartz schema copies in sync
-        run: |
-          cmp deploy/docker-compose/quartz/tables_postgres.sql \
-              deploy/k8s/base/postgres/quartz-schema.sql \
-            || { echo "::error::deploy/k8s/base/postgres/quartz-schema.sql differs from deploy/docker-compose/quartz/tables_postgres.sql"; exit 1; }
-
-      - name: Render and validate
-        run: |
-          kubectl kustomize "$MANIFEST_PATH" > rendered.yaml
-          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
-            | tar xz kubeconform
-          # CRDs (ServiceMonitor) are validated against the datree CRD catalog, pinned to a
-          # commit so upstream changes cannot break or silently change validation.
-          ./kubeconform -strict -summary \
-            -schema-location default \
-            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-            rendered.yaml
 
   # Overlaps the test job; pushes nothing, only fills the layer cache.
   warm-image:
@@ -124,3 +104,126 @@ jobs:
     permissions:
       contents: read
       packages: write
+
+  deploy-staging:
+    name: Deploy to staging
+    needs: [changes, validate-manifests, build-image]
+    # Runs after a fresh image push, or (manifest-only push) when the build was skipped.
+    # workflow_dispatch can target any branch; staging only runs `main`.
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      needs.validate-manifests.result == 'success' &&
+      (needs.build-image.result == 'success' ||
+       (needs.changes.outputs.app == 'false' && needs.build-image.result == 'skipped'))
+    # ARC scale set inside the Proxmox/Talos cluster: reaches the API server and
+    # argocd-server over cluster DNS, nothing exposed to the internet.
+    runs-on: homelab-runner
+    environment:
+      name: staging
+      url: https://staging-api.planthor.space/v1/healthz
+    permissions:
+      contents: read
+      packages: read # resolve the image digest in GHCR
+    env:
+      ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+      APP_NAME: planthor-backend-staging
+      APP_NAMESPACE: planthor-backend-staging
+      ARGOCD_SERVER: ${{ vars.ARGOCD_SERVER || 'argocd-server.argocd.svc.cluster.local' }}
+      # In-cluster argocd-server uses a self-signed cert; traffic stays inside the cluster.
+      ARGOCD_OPTS: --grpc-web --insecure
+      # Fresh build -> this commit's image; manifest-only push -> current `main` image.
+      IMAGE_TAG: ${{ needs.changes.outputs.app == 'true' && github.sha || 'main' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve image digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          token="$(curl -sSf -u "${GITHUB_ACTOR}:${GH_TOKEN}" \
+            "https://ghcr.io/token?scope=repository:${IMAGE_REPO}:pull" \
+            | sed -E 's/.*"token":"([^"]+)".*/\1/')"
+          digest="$(curl -sSf -I \
+            -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json' \
+            -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+            -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+            -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${IMAGE_REPO}/manifests/${IMAGE_TAG}" \
+            | tr -d '\r' | sed -nE 's/^docker-content-digest: *(sha256:[0-9a-f]+)$/\1/Ip')" || true
+          if [[ -z "$digest" ]]; then
+            echo "::error::${IMAGE_NAME}:${IMAGE_TAG} not found in GHCR. Run Pre-deploy manually on main to build it."
+            exit 1
+          fi
+          echo "IMAGE_REF=${IMAGE_NAME}@${digest}" >> "$GITHUB_ENV"
+          echo "Image \`${IMAGE_NAME}:${IMAGE_TAG}\` → \`${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install kubectl and Argo CD CLI
+        run: |
+          bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
+          kver="$(curl -sSfL https://dl.k8s.io/release/stable.txt)"
+          curl -sSfL -o "$bin/kubectl" "https://dl.k8s.io/release/${kver}/bin/linux/amd64/kubectl"
+          # CLI served by our own Argo CD -> always matches the server version.
+          curl -sSfLk -o "$bin/argocd" "https://${ARGOCD_SERVER}/download/argocd-linux-amd64"
+          chmod +x "$bin/kubectl" "$bin/argocd"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Configure kubeconfig (planthor-deployer, namespace-scoped)
+        env:
+          KUBE_TOKEN: ${{ secrets.KUBE_TOKEN }}
+          KUBE_CA: ${{ secrets.KUBE_CA }}
+        run: |
+          umask 077
+          printf '%s' "$KUBE_CA" | base64 -d > "$RUNNER_TEMP/ca.crt"
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
+          kubectl config set-cluster talos --server=https://kubernetes.default.svc --certificate-authority="$RUNNER_TEMP/ca.crt" --embed-certs
+          kubectl config set-credentials planthor-deployer --token="$KUBE_TOKEN"
+          kubectl config set-context deploy --cluster=talos --user=planthor-deployer --namespace="$APP_NAMESPACE"
+          kubectl config use-context deploy
+          rm -f "$RUNNER_TEMP/ca.crt"
+
+      - name: Create secrets
+        env:
+          NAMESPACE: ${{ env.APP_NAMESPACE }}
+          GHCR_USERNAME: ${{ secrets.GHCR_PULL_USERNAME }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          # Same MongoDB cluster as production; staging databases are set in config.env.
+          ConnectionStrings__PlanthorDbContext: ${{ secrets.MONGODB_CONNECTION_STRING }}
+          QUARTZ_DB_PASSWORD: ${{ secrets.QUARTZ_DB_PASSWORD }}
+          MediatR__LicenseKey: ${{ secrets.MEDIATR_LICENSE_KEY }}
+          Authentication__Keycloak__ClientSecret: ${{ secrets.KEYCLOAK_CLIENT_SECRET }}
+          Storage__S3__AccessKey: ${{ secrets.MINIO_ACCESS_KEY }}
+          Storage__S3__SecretKey: ${{ secrets.MINIO_SECRET_KEY }}
+          Strava__ClientId: ${{ secrets.STRAVA_CLIENT_ID }}
+          Strava__ClientSecret: ${{ secrets.STRAVA_CLIENT_SECRET }}
+          Strava__WebhookVerifyToken: ${{ secrets.STRAVA_WEBHOOK_VERIFY_TOKEN }}
+          Strava__StateEncryptionKey: ${{ secrets.STRAVA_STATE_ENCRYPTION_KEY }}
+        run: |
+          ./deploy/k8s/scripts/create-secrets.sh
+
+      - name: Upsert Argo CD application
+        run: argocd app create --upsert -f deploy/k8s/argocd/application-staging.yaml
+
+      - name: Pin commit and image
+        run: |
+          argocd app set "$APP_NAME" \
+            --revision "$GITHUB_SHA" \
+            --kustomize-image "$IMAGE_REF"
+
+      - name: Sync
+        run: argocd app sync "$APP_NAME" --prune --timeout 300
+
+      - name: Wait for healthy
+        run: argocd app wait "$APP_NAME" --sync --health --timeout 600
+
+      - name: Summary
+        run: |
+          {
+            echo "### Deployed \`${GITHUB_SHA::7}\` to staging"
+            echo "Image \`${IMAGE_REF}\`, manifests at \`${GITHUB_SHA}\`"
+            echo '```'
+            argocd app get "$APP_NAME"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

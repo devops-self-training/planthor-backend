@@ -96,7 +96,8 @@ deploy/                     # all DevOps files — see deploy/README.md
 ├── docker-compose/         # local infra: compose.yaml, keycloak/realms, quartz schema
 └── k8s/
     ├── base/               # raw Kubernetes manifests (+ Quartz PostgreSQL)
-    ├── overlays/homelab/   # what Argo CD deploys (ConfigMap, Ingress, ServiceMonitor, dashboard)
+    ├── components/         # kustomize Components: common config, monitoring
+    ├── overlays/           # what Argo CD deploys: production/, staging/
     ├── argocd/             # Argo CD AppProject + Application
     ├── bootstrap/          # one-time cluster admin setup
     ├── scripts/            # create-secrets.sh
@@ -220,6 +221,7 @@ The application is designed to be cloud-native and can be fully configured via e
 | Variable | Description | Example |
 | --- | --- | --- |
 | `ConnectionStrings__PlanthorDbContext` | MongoDB connection string | `mongodb://admin:pass@localhost:27017/` |
+| `MongoDb__DatabaseName` | MongoDB database of the app (one per environment on a shared cluster) | `planthordb` (default), `planthordb_staging` |
 | `ConnectionStrings__Quartz` | Required Quartz PostgreSQL connection string | `Host=localhost;Port=5433;Database=quartz;Username=quartz;Password=Planthor_Quartz_123` (local Compose defaults only) |
 | `Authentication__Keycloak__Authority` | Keycloak issuer URL | `https://auth.example.com/realms/planthor-realm` |
 | `Authentication__Keycloak__Audience` | Token audience | `planthor-backend` |
@@ -237,6 +239,7 @@ The application is designed to be cloud-native and can be fully configured via e
 | `Strava__FrontendSuccessUrl` | Client redirect after successful connection | `https://app.example.com/settings/connections?status=success` |
 | `Strava__FrontendErrorUrl` | Client redirect after failed connection | `https://app.example.com/settings/connections?status=error` |
 | `Strava__WebhookVerifyToken` | Strava webhook verification token | Secret Manager reference |
+| `Strava__DatabaseName` | MongoDB database of the Strava token store | `strava_activity_sync_adapter_db` (default) |
 | `Strava__StateEncryptionKey` | Base64-encoded 32-byte OAuth state encryption key | Secret Manager reference |
 | `Strava__Scopes` | Strava OAuth scopes | `activity:read_all,profile:read_all` |
 | `ASPNETCORE_ENVIRONMENT` | Application Environment | `Production`, `Development` |
@@ -513,7 +516,7 @@ waits for **approval** on the `production` GitHub environment.
 | --- | --- |
 | Image | `ghcr.io/devops-self-training/planthor-backend` (private GHCR) |
 | Cluster | Talos on Proxmox, namespace `planthor-backend` (Pod Security `restricted`) |
-| GitOps | Argo CD app `planthor-backend`, project `planthor`, path `deploy/k8s/overlays/homelab` |
+| GitOps | Argo CD app `planthor-backend`, project `planthor`, path `deploy/k8s/overlays/production` |
 | Ingress | `api.planthor.space` (ingress-nginx; legacy `planthor-api.honle.fun` during cutover) |
 | Health | `/v1/healthz` on port 8080 (liveness, readiness, startup probes) |
 | Metrics | Prometheus `/metrics` on port 9464, scraped via `ServiceMonitor`; Grafana dashboard ConfigMap |

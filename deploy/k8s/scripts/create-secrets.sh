@@ -3,30 +3,28 @@
 #   ghcr-pull-secret          image pull secret for GHCR
 #   quartz-postgres           password of the in-cluster Quartz PostgreSQL
 #   planthor-backend-secrets  app settings (env vars)
-# The namespace must already exist (deploy/k8s/bootstrap/deployer-rbac.yaml).
+# The namespace must already exist (deploy/k8s/bootstrap/deployer-rbac*.yaml).
 # Secrets are intentionally NOT tracked by Argo CD / git.
 #
 # Required env:
 #   GHCR_USERNAME, GHCR_TOKEN   PAT with read:packages for ghcr.io/devops-self-training/planthor-backend
 #   QUARTZ_DB_PASSWORD          password for the in-cluster Quartz PostgreSQL
 #                               (letters/digits recommended: it is embedded in a connection string)
-#   ConnectionStrings__PlanthorDbContext,
-#   MediatR__LicenseKey, Authentication__Keycloak__ClientSecret,
+#   ConnectionStrings__PlanthorDbContext, MediatR__LicenseKey, Authentication__Keycloak__ClientSecret,
 #   Strava__ClientId, Strava__ClientSecret, Strava__WebhookVerifyToken,
 #   Strava__StateEncryptionKey, Storage__S3__AccessKey, Storage__S3__SecretKey
 # Optional env:
 #   ConnectionStrings__Quartz   override; default points at the in-cluster quartz-postgres
 #   Storage__Azure__ConnectionString, NAMESPACE (default planthor-backend)
 #
-# NOTE: QUARTZ_DB_PASSWORD is applied by PostgreSQL only when its volume is first
+# NOTE: QUARTZ_DB_PASSWORD is applied by the database only when its volume is first
 # initialised. Changing it later requires ALTER USER inside the database too.
 set -euo pipefail
 
 NAMESPACE="${NAMESPACE:-planthor-backend}"
 
 required=(
-  GHCR_USERNAME GHCR_TOKEN QUARTZ_DB_PASSWORD
-  ConnectionStrings__PlanthorDbContext
+  GHCR_USERNAME GHCR_TOKEN QUARTZ_DB_PASSWORD ConnectionStrings__PlanthorDbContext
   MediatR__LicenseKey Authentication__Keycloak__ClientSecret
   Strava__ClientId Strava__ClientSecret Strava__WebhookVerifyToken Strava__StateEncryptionKey
   Storage__S3__AccessKey Storage__S3__SecretKey

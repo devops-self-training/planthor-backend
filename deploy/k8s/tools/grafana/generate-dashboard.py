@@ -2,14 +2,14 @@
 
 Run from the repo root:
     python3 deploy/k8s/tools/grafana/generate-dashboard.py
-Writes deploy/k8s/overlays/homelab/dashboards/planthor-backend.json (or the path in argv[1]).
+Writes deploy/k8s/components/monitoring/dashboards/planthor-backend.json (or the path in argv[1]).
 """
 import json
 import sys
 from pathlib import Path
 
 DEFAULT_OUT = (Path(__file__).resolve().parents[2]
-               / "overlays/homelab/dashboards/planthor-backend.json")
+               / "components/monitoring/dashboards/planthor-backend.json")
 
 DS = {"type": "prometheus", "uid": "${datasource}"}
 NS = 'namespace="$namespace"'

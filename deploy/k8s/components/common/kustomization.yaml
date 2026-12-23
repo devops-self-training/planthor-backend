@@ -1,0 +1,12 @@
+# Settings shared by every environment. Each overlay creates planthor-backend-config
+# from its own config.env (environment-specific keys); this component merges the
+# shared keys into it (components run after the overlay's own generators).
+# Secrets live in `planthor-backend-secrets` (deploy/k8s/scripts/create-secrets.sh).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+configMapGenerator:
+  # Hash suffix on purpose: a config change rolls the Deployment.
+  - name: planthor-backend-config
+    behavior: merge
+    envs:
+      - common.env

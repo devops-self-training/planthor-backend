@@ -1,0 +1,41 @@
+# Staging overlay: same Talos cluster as homelab, separate namespace.
+# Argo CD source path: deploy/k8s/overlays/staging (app `planthor-backend-staging`)
+# Deployed automatically on every push to `main` (.github/workflows/cd-pre-deploy.yml),
+# which pins the revision to the commit SHA and the image to its digest.
+#
+# Differences from production:
+#   - same MongoDB Atlas cluster as production, separate databases (config.env)
+#   - 1 API replica, no PodDisruptionBudget, no monitoring component
+#   - host staging-api.planthor.space, bucket planthor-avatars-staging
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: planthor-backend-staging
+resources:
+  - namespace.yaml
+  - ../../base
+  - ingress.yaml     # staging-api.planthor.space
+components:
+  - ../../components/common
+configMapGenerator:
+  # Shared keys are merged in by components/common.
+  # Hash suffix on purpose: a config change rolls the Deployment.
+  - name: planthor-backend-config
+    envs:
+      - config.env
+    options:
+      labels:
+        app.kubernetes.io/name: planthor-backend
+images:
+  - name: ghcr.io/devops-self-training/planthor-backend
+    newTag: latest
+replicas:
+  - name: planthor-backend
+    count: 1
+patches:
+  # minAvailable: 1 with a single replica would block every node drain.
+  - patch: |-
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: planthor-backend

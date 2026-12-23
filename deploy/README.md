@@ -3,14 +3,17 @@
 Everything this fork adds to run the Planthor Web API: local Docker Compose
 infrastructure and the homelab Kubernetes deployment (Talos on Proxmox, Argo CD).
 
+New here? Start with [`ONBOARDING.md`](ONBOARDING.md) (Kubernetes + CI/CD walkthrough).
+
 | | |
 |---|---|
 | Namespace | `planthor-backend` (Pod Security: `restricted`) |
 | Image | `ghcr.io/devops-self-training/planthor-backend` (private, pulled with `ghcr-pull-secret`) |
 | Ingress | `api.planthor.space` (legacy `planthor-api.honle.fun` during cutover) → ingress-nginx (MetalLB `192.168.1.250`) |
-| Argo CD app | `planthor-backend` (project `planthor`, path `deploy/k8s/overlays/homelab`, revision = release tag `vX.Y.Z`) |
+| Argo CD app | `planthor-backend` (project `planthor`, path `deploy/k8s/overlays/production`, revision = release tag `vX.Y.Z`) |
 | Avatar storage | In-cluster MinIO, bucket `planthor-avatars` |
 | Quartz job store | In-cluster PostgreSQL 16 `quartz-postgres` (StatefulSet, Longhorn 5Gi) |
+| Staging | namespace `planthor-backend-staging`, `staging-api.planthor.space`, Argo CD app `planthor-backend-staging`, auto-deployed on every push to `main` (see [Staging](#staging)) |
 
 ## Layout
 
@@ -35,29 +38,39 @@ deploy/
 │   │       ├── service.yaml     # quartz-postgres:5432
 │   │       ├── networkpolicy.yaml
 │   │       └── quartz-schema.sql  # byte-identical copy of docker-compose/quartz/tables_postgres.sql
+│   ├── components/              # kustomize Components, picked per overlay
+│   │   ├── common/              # common.env: ConfigMap keys shared by all environments
+│   │   └── monitoring/          # ServiceMonitor + Grafana dashboard (production only)
 │   ├── overlays/
-│   │   └── homelab/             # what Argo CD deploys
-│   │       ├── kustomization.yaml  # namespace, image tag, ../../base
+│   │   ├── production/          # release tags; components: common, monitoring
+│   │   │   ├── kustomization.yaml  # namespace, image tag, ../../base
+│   │   │   ├── namespace.yaml
+│   │   │   ├── config.env       # env-specific ConfigMap keys
+│   │   │   └── ingress.yaml     # nginx, HTTP only (no cert-manager in the cluster)
+│   │   └── staging/             # every push to main; components: common
+│   │       ├── kustomization.yaml  # namespace planthor-backend-staging, 1 replica, no PDB
 │   │       ├── namespace.yaml
-│   │       ├── configmap.yaml   # cluster-specific settings (env vars)
-│   │       └── ingress.yaml     # nginx, HTTP only (no cert-manager in the cluster)
+│   │       ├── config.env
+│   │       └── ingress.yaml     # staging-api.planthor.space
 │   ├── argocd/
 │   │   ├── appproject.yaml      # AppProject `planthor` (applied once by an admin)
-│   │   └── application.yaml     # Argo CD Application → deploy/k8s/overlays/homelab (revision pinned per release)
+│   │   ├── application.yaml     # Argo CD Application → overlays/production (revision pinned per release)
+│   │   └── application-staging.yaml  # → overlays/staging (revision pinned per main commit)
 │   ├── bootstrap/               # one-time admin setup, NOT synced by Argo CD
 │   │   ├── README.md
-│   │   └── deployer-rbac.yaml
+│   │   ├── deployer-rbac.yaml
+│   │   └── deployer-rbac-staging.yaml
 │   └── scripts/
 │       └── create-secrets.sh    # ghcr-pull-secret, quartz-postgres, planthor-backend-secrets
 ```
 
-Only `k8s/overlays/homelab` (and the `base` it includes) is synced by Argo CD;
+Only `k8s/overlays/production` and `k8s/overlays/staging` (and the `base` and `components` they include) are synced by Argo CD;
 `k8s/argocd`, `k8s/bootstrap` and `k8s/scripts` sit next to it but are applied
 or run by hand / by CI.
 
 Manifests are plain YAML; kustomize only stitches base + overlay and lets Argo CD
 override the image tag (`argocd app set --kustomize-image`). A new environment
-(e.g. staging) is a new folder under `k8s/overlays/`.
+is a new folder under `k8s/overlays/` (staging is one).
 
 ## Local development (Docker Compose)
 
@@ -85,7 +98,9 @@ Follow [`k8s/bootstrap/README.md`](k8s/bootstrap/README.md). In short:
 
 Settings are passed to the app as environment variables (`Section__Key` form).
 
-**Not secret.** These are in `k8s/overlays/homelab/configmap.yaml`; edit them and push to `main`:
+**Not secret.** Shared keys are in `k8s/components/common/common.env`, environment-specific
+ones in `k8s/overlays/<env>/config.env` (ConfigMap `planthor-backend-config-<hash>`; a change
+rolls the pods). Edit them and push to `main`. Production values:
 
 | Key | Value |
 |---|---|
@@ -116,8 +131,9 @@ The image pull secret `ghcr-pull-secret` comes from `GHCR_PULL_USERNAME` /
 database itself. PostgreSQL only reads it when the volume is first initialised;
 to rotate it later, run `ALTER USER quartz PASSWORD '...'` in the pod as well.
 
-MongoDB and Keycloak are **not** deployed by these manifests. They must already
-exist and be reachable from the cluster.
+In production, MongoDB and Keycloak are **not** deployed by these manifests. They must
+already exist and be reachable from the cluster. Staging uses the same MongoDB
+cluster with its own databases (see [Staging](#staging)).
 
 ### Creating secrets locally
 
@@ -154,6 +170,30 @@ The subshell `( ... )` keeps the values out of your interactive shell, and
 `set -a` exports them so the script can see them. Keep the GitHub secrets in
 sync with `.env`: the next Deploy run overwrites the cluster secrets with
 the GitHub values.
+
+## Staging
+
+| | |
+|---|---|
+| Trigger | push to `main` (`deploy-staging` job in `.github/workflows/cd-pre-deploy.yml`), no approval |
+| Namespace | `planthor-backend-staging` (Pod Security `restricted`) |
+| Argo CD app | `planthor-backend-staging` (`k8s/argocd/application-staging.yaml`, path `k8s/overlays/staging`) |
+| Ingress | `staging-api.planthor.space` |
+| Image | `ghcr.io/devops-self-training/planthor-backend@<digest>` of the commit (tags `<sha>`, `sha-<short>`, `main`, `latest`) |
+| MongoDB | production Atlas cluster, databases `planthordb_staging` + `strava_activity_sync_adapter_db_staging` (`MongoDb__DatabaseName`, `Strava__DatabaseName`) |
+| Quartz | own `quartz-postgres` (same base manifests as production) |
+| Avatars | MinIO bucket `planthor-avatars-staging` |
+| GitHub environment | `staging` (secrets: see [`k8s/bootstrap/README.md`](k8s/bootstrap/README.md#5-staging-environment-planthor-backend-staging)) |
+
+Flow: test ∥ image cache warm-up → push image → create secrets → upsert Argo CD app →
+pin revision to the commit SHA and image to its digest → sync → wait healthy.
+Pushes touching only `deploy/`, `.github/`, `.agents/` or `*.md` skip the build and
+redeploy the current `main` image with the new manifests. Roll back by reverting
+on `main`; re-run (Actions → Pre-deploy → Run workflow on `main`) to force a rebuild.
+
+Staging shares the production MongoDB cluster: keep `MongoDb__DatabaseName` and
+`Strava__DatabaseName` in `k8s/overlays/staging/config.env` pointing at staging
+databases, and give staging its own Atlas user limited to them.
 
 ## Quartz PostgreSQL
 
@@ -205,8 +245,11 @@ push to main ─────────► cd-pre-deploy.yml
                           ├─ build-image.yml push:false ─┤ in parallel (warms layer cache)
                           │                              ▼ tests passed
                           ├─ build-image.yml push:true   ghcr.io/devops-self-training/planthor-backend:{sha,sha-<short>,main,latest}
-                          └─ validate manifests (schema cmp + kustomize + kubeconform)
-                        (nothing is deployed)
+                          ├─ validate manifests (schema cmp + kustomize + kubeconform, all overlays)
+                          └─ deploy-staging   [homelab-runner, environment: staging, no approval]
+                               secrets, upsert planthor-backend-staging,
+                               pin revision=<sha> + image@digest, sync, wait healthy
+                        (production untouched)
 
 push tag vX.Y.Z ──────► cd-release.yml
                           ├─ verify: SemVer tag, commit is on main
@@ -235,7 +278,7 @@ server over cluster DNS, so nothing has to be exposed publicly.
 
 ```bash
 # Render exactly what Argo CD applies
-kubectl kustomize deploy/k8s/overlays/homelab
+kubectl kustomize deploy/k8s/overlays/production
 
 # Status
 argocd app get planthor-backend
