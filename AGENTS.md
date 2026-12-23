@@ -97,7 +97,7 @@ Workflows (`.github/workflows/`):
 
 | File | Trigger | Does |
 |---|---|---|
-| `ci-build-test.yml` | PR, manual, `workflow_call` | build + test, validate manifests; on PRs also a Docker build (no push) |
+| `ci-build-test.yml` | PR, manual, `workflow_call` | build + test, validate manifests; on PRs also a Docker build (no push) and jobs the PR cannot affect are skipped; `CI passed` is the check to require |
 | `build-image.yml` | `workflow_call` only | Docker build, `push: false` (PR check) or `push: true` |
 | `cd-pre-deploy.yml` | push to `main` | all `ci-build-test.yml` checks, then push image (`<sha>`, `latest`); no cluster access |
 | `cd-release.yml` | push tag `vX.Y.Z` (on `main`) | verify tag, wait for Pre-deploy's image, retag `<sha>` → `vX.Y.Z` (never builds), GitHub Release, call Deploy |

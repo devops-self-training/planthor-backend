@@ -201,7 +201,7 @@ argocd app set planthor-backend --project planthor   # resources are not touched
 ## CI/CD flow
 
 ```
-PR to main ───────────► ci-build-test.yml
+PR to main ───────────► ci-build-test.yml   (skips jobs the PR cannot affect)
                           ├─ build + test
                           ├─ validate manifests (schema cmp + kustomize + kubeconform)
                           └─ docker build (no push)
