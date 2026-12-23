@@ -97,6 +97,9 @@ public sealed class RequestLoggingTests(CustomWebApplicationFactory<Program> fac
         _factory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(environment);
+            // Only appsettings.Development.json has one, and startup rejects a blank value.
+            // The factory swaps in the container's MongoDB client afterwards.
+            builder.UseSetting("ConnectionStrings:PlanthorDbContext", "mongodb://localhost");
             builder.ConfigureTestServices(services => services.AddSerilog(
                 new LoggerConfiguration()
                     .SilenceFrameworkRequestLogs()
