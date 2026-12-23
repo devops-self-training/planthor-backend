@@ -545,7 +545,7 @@ push tag vX.Y.Z ──► Release (cd-release.yml)
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `ci-build-test.yml` | PR, manual, reused | Build and test, validate manifests, Docker build check (PR only, no push) |
+| `ci-build-test.yml` | PR, manual, reused | Build and test, validate manifests, Docker build check (PR only, no push). PRs skip jobs they cannot affect |
 | `build-image.yml` | reused only | Shared image build (`push: false` PR check / `push: true`) |
 | `cd-pre-deploy.yml` | push to `main` | Run all checks, publish `:<sha>` image |
 | `cd-release.yml` | tag `vX.Y.Z` | Version the image, GitHub Release, call Deploy |

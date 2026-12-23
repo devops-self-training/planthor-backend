@@ -4,6 +4,11 @@ name: Build and test
 # push, no cluster access. Runs on PRs to main and is reused by Pre-deploy
 # (workflow_call). Feature-branch pushes without a PR do not run it (that ran every PR
 # commit twice); use workflow_dispatch for those.
+#
+# On PRs, `changes` skips jobs the PR cannot affect (a docs-only PR builds nothing).
+# Everywhere else all checks run, so every image Pre-deploy pushes is fully tested.
+# `CI passed` always reports, so it is the one check to require on main: a workflow-level
+# `paths:` filter would leave required checks pending forever.
 
 on:
   pull_request:
@@ -19,8 +24,47 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      manifests: ${{ steps.filter.outputs.manifests }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2 # PR merge commit and its parent on main
+
+      - name: Filter changed files
+        id: filter
+        run: |
+          code=false
+          manifests=false
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            code=true
+            manifests=true
+          else
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            while IFS= read -r file; do
+              case "$file" in
+                .github/workflows/*) code=true; manifests=true ;;
+                # The Quartz schema is used by the tests and copied into the manifests.
+                deploy/docker-compose/quartz/*) code=true; manifests=true ;;
+                *.md | LICENSE | .agents/* | .vscode/* | .github/* | deploy/env/*) ;;
+                deploy/k8s/*) manifests=true ;;
+                # Anything not listed counts as code: a new folder is tested by default.
+                *) code=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
+          echo "Changes: code=\`$code\`, manifests=\`$manifests\`" >> "$GITHUB_STEP_SUMMARY"
+
   build-test:
     name: Build and test
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -58,6 +102,8 @@ jobs:
 
   validate-manifests:
     name: Validate k8s manifests
+    needs: [changes]
+    if: needs.changes.outputs.manifests == 'true'
     runs-on: ubuntu-latest
     env:
       MANIFEST_PATH: deploy/k8s/overlays/production
@@ -85,7 +131,24 @@ jobs:
   # Catches Dockerfile/publish breakage before main. Pre-deploy builds the image itself.
   docker-build:
     name: Docker build
-    if: github.event_name == 'pull_request'
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/build-image.yml
     with:
       push: false
+
+  # Skipped jobs are fine; failed or cancelled ones are not.
+  ci-passed:
+    name: CI passed
+    needs: [changes, build-test, validate-manifests, docker-build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check results
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          if [[ "$FAILED" == true ]]; then
+            echo "::error::A check failed or was cancelled"
+            exit 1
+          fi
