@@ -798,6 +798,7 @@ doc/api/
 
 # dotenv environment variables file
 .env*
+.stg.env
 !/.env.example
 
 # Avoid committing generated Javascript files:

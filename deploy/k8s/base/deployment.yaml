@@ -35,8 +35,10 @@ spec:
       terminationGracePeriodSeconds: 45 # Quartz WaitForJobsToComplete
       containers:
         - name: api
-          image: ghcr.io/devops-self-training/planthor-backend:latest
-          imagePullPolicy: Always
+          # `unset` does not exist: a deploy that forgets to pin the image fails instead of
+          # running an unreleased one.
+          image: ghcr.io/devops-self-training/planthor-backend:unset
+          imagePullPolicy: IfNotPresent # release tags never move
           ports:
             - name: http
               containerPort: 8080

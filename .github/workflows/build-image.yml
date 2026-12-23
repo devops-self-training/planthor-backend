@@ -1,18 +1,18 @@
 name: Build image
 
-# Reusable image build (workflow_call only), shared by Pre-deploy and Release.
+# Reusable image build (workflow_call only): Pre-deploy pushes, the PR check only builds.
 #
-# Callers run it twice so the slow Docker build overlaps the test job:
-#   1. push: false  in parallel with tests -> only warms the GitHub Actions layer cache
-#   2. push: true   after tests pass       -> every layer is a cache hit, then pushes
-# An image is therefore never pushed for a commit whose tests failed (Release relies
-# on that: an existing :<sha> image means the commit was tested).
+# Pre-deploy calls it after the tests pass, so an image is never pushed for a commit
+# whose tests failed. Release relies on that: an existing :<sha> image means "tested".
+#
+# No `permissions:` here on purpose: the job gets what the caller grants, and only a
+# caller that pushes needs `packages: write`.
 
 on:
   workflow_call:
     inputs:
       push:
-        description: "Push to GHCR (false = build only, to warm the cache)"
+        description: "Push to GHCR (false = build only)"
         required: true
         type: boolean
       extra-tags:
@@ -21,9 +21,6 @@ on:
         type: string
         default: ""
 
-permissions:
-  contents: read
-
 env:
   IMAGE_NAME: ghcr.io/devops-self-training/planthor-backend
 
@@ -31,9 +28,6 @@ jobs:
   build:
     name: ${{ inputs.push && 'Push' || 'Build' }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v5
 

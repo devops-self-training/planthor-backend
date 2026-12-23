@@ -1,7 +1,7 @@
 # One-time bootstrap, applied by a cluster admin (NOT managed by Argo CD):
 #   kubectl apply -f deploy/k8s/bootstrap/deployer-rbac.yaml
 #
-# Gives the Pre-deploy workflow (running on the ARC `homelab-runner` scale set)
+# Gives the Deploy workflow (running on the ARC `homelab-runner` scale set)
 # a token that can ONLY manage the three secrets in the planthor-backend namespace.
 # The shared ARC runner ServiceAccount is deliberately left without permissions,
 # so other repos in the org using homelab-runner cannot read these secrets.
@@ -13,6 +13,9 @@ metadata:
     app.kubernetes.io/part-of: planthor
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
+  annotations:
+    # Never let Argo CD delete the namespace: it holds the Quartz volume and the secrets.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 ---
 apiVersion: v1
 kind: ServiceAccount

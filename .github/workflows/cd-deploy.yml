@@ -3,7 +3,8 @@ name: Deploy
 # Rolls out a release tag through Argo CD. Called by cd-release.yml after a
 # vX.Y.Z tag is pushed, or run manually to roll back to an earlier release.
 #
-# The job uses the `production` environment. Configure required reviewers on it
+# `preflight` rejects a bad version before anyone is asked to approve. The deploy job
+# uses the `production` environment. Configure required reviewers on it
 # (Settings > Environments > production) so every deploy waits for approval,
 # and limit its deployment tags to `v*`.
 #
@@ -30,9 +31,10 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+permissions: {}
+
 env:
   IMAGE_NAME: ghcr.io/devops-self-training/planthor-backend
-  IMAGE_REPO: devops-self-training/planthor-backend
   APP_NAME: planthor-backend
   APP_NAMESPACE: planthor-backend
   ARGOCD_SERVER: ${{ vars.ARGOCD_SERVER || 'argocd-server.argocd.svc.cluster.local' }}
@@ -40,20 +42,13 @@ env:
   ARGOCD_OPTS: --grpc-web --insecure
 
 jobs:
-  deploy:
-    name: Deploy release to production
-    # ARC scale set inside the Proxmox/Talos cluster: reaches the API server and
-    # argocd-server over cluster DNS, nothing exposed to the internet.
-    runs-on: homelab-runner
-    environment:
-      name: production
-      url: https://api.planthor.space/v1/healthz
+  preflight:
+    name: Check release
+    runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: read # check that the release image exists in GHCR
+      packages: read
     env:
       VERSION: ${{ inputs.version }}
-      ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
     steps:
       - name: Validate version
         run: |
@@ -63,29 +58,37 @@ jobs:
             exit 1
           fi
 
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check release image exists
+        run: |
+          docker buildx imagetools inspect "${IMAGE_NAME}:${VERSION}" \
+            || { echo "::error::${IMAGE_NAME}:${VERSION} not found in GHCR"; exit 1; }
+
+  deploy:
+    name: Deploy release to production
+    needs: [preflight]
+    # ARC scale set inside the Proxmox/Talos cluster: reaches the API server and
+    # argocd-server over cluster DNS, nothing exposed to the internet.
+    runs-on: homelab-runner
+    environment:
+      name: production
+      url: https://api.planthor.space/v1/healthz
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+    steps:
       # Fails when the git tag does not exist.
       - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ inputs.version }}
-
-      - name: Check release image exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          token="$(curl -sSf -u "${GITHUB_ACTOR}:${GH_TOKEN}" \
-            "https://ghcr.io/token?scope=repository:${IMAGE_REPO}:pull" \
-            | sed -E 's/.*"token":"([^"]+)".*/\1/')"
-          code="$(curl -s -o /dev/null -w '%{http_code}' -I \
-            -H "Authorization: Bearer ${token}" \
-            -H 'Accept: application/vnd.oci.image.index.v1+json' \
-            -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-            -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
-            -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
-            "https://ghcr.io/v2/${IMAGE_REPO}/manifests/${VERSION}")"
-          if [[ "$code" != 200 ]]; then
-            echo "::error::${IMAGE_NAME}:${VERSION} not found in GHCR (HTTP $code)"
-            exit 1
-          fi
 
       - name: Install kubectl and Argo CD CLI
         run: |
@@ -129,23 +132,53 @@ jobs:
           Strava__StateEncryptionKey: ${{ secrets.STRAVA_STATE_ENCRYPTION_KEY }}
         run: ./deploy/k8s/scripts/create-secrets.sh
 
-      - name: Upsert Argo CD application
+      - name: Pin release in Argo CD application
         run: |
-          # Single source of truth for the Application spec: deploy/k8s/argocd/application.yaml
-          # (sync is manual, so the upsert's defaults are not rolled out on their own).
-          argocd app create --upsert -f deploy/k8s/argocd/application.yaml
-
-      - name: Pin release revision and image
-        run: |
-          argocd app set "$APP_NAME" \
-            --revision "$VERSION" \
-            --kustomize-image "${IMAGE_NAME}:${VERSION}"
+          # deploy/k8s/argocd/application.yaml is the single source of truth for the app.
+          # Revision and image are filled in before the upsert, so the app never points at
+          # an unreleased state. The annotation changes only when the app secret does,
+          # which restarts the pods.
+          secret_version="$(kubectl get secret planthor-backend-secrets \
+            -o jsonpath='{.metadata.resourceVersion}')"
+          cat > "$RUNNER_TEMP/pin.yaml" <<EOF
+          spec:
+            source:
+              targetRevision: "${VERSION}"
+              kustomize:
+                images:
+                  - "${IMAGE_NAME}:${VERSION}"
+                patches:
+                  - target:
+                      kind: Deployment
+                      name: planthor-backend
+                    patch: |-
+                      apiVersion: apps/v1
+                      kind: Deployment
+                      metadata:
+                        name: planthor-backend
+                      spec:
+                        template:
+                          metadata:
+                            annotations:
+                              planthor.space/secret-version: "${secret_version}"
+          EOF
+          kubectl patch --local -f deploy/k8s/argocd/application.yaml \
+            --type merge --patch-file "$RUNNER_TEMP/pin.yaml" -o yaml > "$RUNNER_TEMP/app.yaml"
+          argocd app create --upsert -f "$RUNNER_TEMP/app.yaml"
 
       - name: Sync
         run: argocd app sync "$APP_NAME" --prune --timeout 300
 
       - name: Wait for healthy
         run: argocd app wait "$APP_NAME" --sync --health --timeout 600
+
+      # Checks DNS, Cloudflare and the ingress. Only warns: the rollout itself is healthy
+      # here, and the runner may not reach the public URL.
+      - name: Smoke test public URL
+        run: |
+          curl -sSf -o /dev/null --max-time 10 --retry 5 --retry-delay 5 --retry-all-errors \
+            https://api.planthor.space/v1/healthz \
+            || echo "::warning::https://api.planthor.space/v1/healthz is not reachable from the runner. Check it by hand."
 
       - name: Summary
         run: |

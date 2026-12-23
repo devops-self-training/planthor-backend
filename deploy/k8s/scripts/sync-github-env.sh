@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pushes deploy/env/<environment>.env to the secrets of that GitHub environment.
 #
-#   ./deploy/k8s/scripts/sync-github-env.sh staging [path/to/file.env]
+#   ./deploy/k8s/scripts/sync-github-env.sh production [path/to/file.env]
 #
 # Every key of deploy/env/<environment>.env.example must be present and non-empty.
 # Keys in GitHub that are not in the file are left untouched. Needs `gh` logged in
