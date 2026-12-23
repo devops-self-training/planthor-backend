@@ -20,18 +20,17 @@ release tag (`vX.Y.Z`), and every deploy waits for a reviewer to approve it on t
 ```
 merge PR to main ──► Pre-deploy (cd-pre-deploy.yml)
                        test, validate manifests, push image :<sha>
-                       auto-deploy to STAGING (planthor-backend-staging, no approval)
-                       production is not touched
+                       nothing is deployed
 
 push tag v1.4.0 ───► Release (cd-release.yml)
                        1. verify     tag is SemVer, commit is on main
-                       2. build      only if GHCR has no :<sha> image for the commit
+                       2. wait       for Pre-deploy to publish the :<sha> image
                        3. tag image  :<sha> → :v1.4.0 (same digest, no rebuild)
                        4. release    GitHub Release with generated notes
                        5. deploy ──► Deploy (cd-deploy.yml), environment `production`
                                        ⏸ waits for approval
-                                       refresh secrets, upsert Argo CD app
-                                       pin revision + image to v1.4.0
+                                       refresh secrets
+                                       upsert Argo CD app pinned to v1.4.0
                                        sync, wait until healthy
 ```
 
@@ -56,9 +55,8 @@ Bump rules:
 - **MINOR**: new backward-compatible feature.
 - **PATCH**: bug fix, config or manifest change only.
 
-Pre-releases deploy to the same `production` environment. Every merge to `main` is
-already running on staging (`https://staging-api.planthor.space`) before you tag it;
-check it there first.
+Pre-releases deploy to the same `production` environment; there is no staging
+environment.
 
 Rules enforced by the Release workflow:
 
@@ -163,7 +161,7 @@ Image tags overview:
 
 | Tag | Pushed by | Mutable | Deployed |
 |---|---|---|---|
-| `<commit-sha>`, `sha-<short>` | Pre-deploy (or Release if missing) | no | no |
+| `<commit-sha>`, `sha-<short>` | Pre-deploy | no | no |
 | `main`, `latest` | Pre-deploy | yes | no |
 | `vX.Y.Z` | Release | no | yes |
 
@@ -194,30 +192,28 @@ waiting for approval.
 | File | Trigger | Runner | Cluster access |
 |---|---|---|---|
 | `ci-build-test.yml` | PR, manual, `workflow_call` | `ubuntu-latest` | no |
-| `ci-docker-build.yml` | PR | `ubuntu-latest` | no |
-| `build-image.yml` | `workflow_call` (Pre-deploy, Release, PR check) | `ubuntu-latest` | no |
-| `validate-manifests.yml` | `workflow_call` (Pre-deploy) | `ubuntu-latest` | no |
-| `cd-pre-deploy.yml` | push to `main`, manual | `ubuntu-latest`; `deploy-staging` on `homelab-runner` | staging only, no approval |
+| `build-image.yml` | `workflow_call` (Pre-deploy, PR check) | `ubuntu-latest` | no |
+| `cd-pre-deploy.yml` | push to `main`, manual | `ubuntu-latest` | no |
 | `cd-release.yml` | push tag `v*.*.*` | `ubuntu-latest` | no (calls Deploy) |
 | `cd-deploy.yml` | called by Release, manual (`version` input) | `homelab-runner` | yes, after approval |
 
 `cd-deploy.yml` steps, in order:
 
-1. Validate `version` format, check out `refs/tags/<version>`.
-2. Check `ghcr.io/devops-self-training/planthor-backend:<version>` exists.
+1. Before approval, on `ubuntu-latest`: validate the `version` format and check that
+   `ghcr.io/devops-self-training/planthor-backend:<version>` exists.
+2. After approval: check out `refs/tags/<version>`.
 3. Run `deploy/k8s/scripts/create-secrets.sh` from the tag.
-4. `argocd app create --upsert -f deploy/k8s/argocd/application.yaml`
-   (sync is manual, so the upsert defaults are never rolled out).
-5. `argocd app set planthor-backend --revision <version> --kustomize-image ...:<version>`
-6. `argocd app sync --prune`, then `argocd app wait --sync --health`.
+4. Fill `<version>` (revision and image) into `deploy/k8s/argocd/application.yaml` and
+   upsert it with `argocd app create --upsert`.
+5. `argocd app sync --prune`, then `argocd app wait --sync --health`.
+6. Smoke test `https://api.planthor.space/v1/healthz` (only warns).
 
 Only one deploy runs at a time (`concurrency: deploy-production`); later ones queue.
 
-Image builds (`build-image.yml`) run twice per commit: once with `push: false` in
-parallel with the tests to fill the GitHub Actions layer cache, then with
-`push: true` after the tests pass, where every layer is a cache hit. So the build
-no longer waits for the tests, and an image is never pushed for a commit whose
-tests failed (Release treats an existing `:<sha>` image as "tested").
+Only Pre-deploy pushes images, and only after all checks pass. Release never builds:
+it treats an existing `:<sha>` image as "tested" and waits while Pre-deploy is still
+running for the tagged commit. When several PRs merge in quick succession, GitHub
+keeps only the newest queued Pre-deploy run, so a commit in between can have no image.
 
 ## Troubleshooting
 
@@ -226,10 +222,11 @@ tests failed (Release treats an existing `:<sha>` image as "tested").
 | Release fails: `is not SemVer` | Tag format wrong. Nothing was released, so delete it (`git push origin :refs/tags/<tag>`, needs ruleset bypass) and tag correctly. |
 | Release fails: `which is not on main` | Tagged a feature-branch commit. Merge first, then tag the `main` commit. |
 | Release fails: `already exists with another digest` | Version reused for a different commit. Pick the next version. |
+| Release fails: `No image for <sha>` | Pre-deploy failed or was skipped for that commit. Run `gh workflow run cd-pre-deploy.yml --ref <tag>`, then re-run the failed Release job. |
 | Release workflow did not start | Tag does not match `v[0-9]+.[0-9]+.[0-9]+` or `v[0-9]+.[0-9]+.[0-9]+-*` (e.g. `1.4.0` without `v`). |
 | Deploy never asks for approval | Required reviewers not set on `production` ([setup](#one-time-github-setup)). |
 | Deploy fails: `Branch "..." is not allowed to deploy to production` | Manual Deploy started from a branch other than `main`. Pick `main` in **Use workflow from**. |
 | Deploy fails: `not found in GHCR` | Rolling back to a version released before this process existed, or the Release run failed before tagging the image. Re-run the Release run, or cut a new version. |
 | Deploy fails on checkout | The `version` tag does not exist in the repository. |
-| `argocd app set` `PermissionDenied` | `planthor-ci` RBAC must allow `update` on `planthor/planthor-backend`. |
+| `argocd app create` `PermissionDenied` | `planthor-ci` RBAC must allow `create` and `update` on `planthor/planthor-backend`. |
 | Sync times out / `ImagePullBackOff` | See [deploy/README.md troubleshooting](README.md#troubleshooting). |

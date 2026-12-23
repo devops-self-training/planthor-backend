@@ -3,9 +3,8 @@
 # Applied once by a cluster admin (the planthor-ci account cannot manage projects):
 #   kubectl apply -n argocd -f deploy/k8s/argocd/appproject.yaml
 #
-# Restricts planthor apps to this repo and the planthor-backend (production) and
-# planthor-backend-staging namespaces. The only cluster-scoped kind allowed is the
-# Namespace from each overlay.
+# Restricts planthor apps to this repo and the planthor-backend namespace.
+# The only cluster-scoped kind allowed is the Namespace from the production overlay.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -20,8 +19,6 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: planthor-backend
-    - server: https://kubernetes.default.svc
-      namespace: planthor-backend-staging
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace

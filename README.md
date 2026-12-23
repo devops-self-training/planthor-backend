@@ -96,8 +96,7 @@ deploy/                     # all DevOps files — see deploy/README.md
 ├── docker-compose/         # local infra: compose.yaml, keycloak/realms, quartz schema
 └── k8s/
     ├── base/               # raw Kubernetes manifests (+ Quartz PostgreSQL)
-    ├── components/         # kustomize Components: common config, monitoring
-    ├── overlays/           # what Argo CD deploys: production/, staging/
+    ├── overlays/production/  # what Argo CD deploys (config, Ingress, ServiceMonitor, dashboard)
     ├── argocd/             # Argo CD AppProject + Application
     ├── bootstrap/          # one-time cluster admin setup
     ├── scripts/            # create-secrets.sh
@@ -221,7 +220,7 @@ The application is designed to be cloud-native and can be fully configured via e
 | Variable | Description | Example |
 | --- | --- | --- |
 | `ConnectionStrings__PlanthorDbContext` | MongoDB connection string | `mongodb://admin:pass@localhost:27017/` |
-| `MongoDb__DatabaseName` | MongoDB database of the app (one per environment on a shared cluster) | `planthordb` (default), `planthordb_staging` |
+| `MongoDb__DatabaseName` | MongoDB database of the app | `planthordb` (default) |
 | `ConnectionStrings__Quartz` | Required Quartz PostgreSQL connection string | `Host=localhost;Port=5433;Database=quartz;Username=quartz;Password=Planthor_Quartz_123` (local Compose defaults only) |
 | `Authentication__Keycloak__Authority` | Keycloak issuer URL | `https://auth.example.com/realms/planthor-realm` |
 | `Authentication__Keycloak__Audience` | Token audience | `planthor-backend` |
@@ -526,31 +525,29 @@ waits for **approval** on the `production` GitHub environment.
 
 ```text
 PR to main ───────► Build and test (ci-build-test.yml)      dotnet build + test (Testcontainers)
-                  ∥ Docker build   (ci-docker-build.yml)    image build check, no push
+                      ├─ validate manifests (kustomize + kubeconform, Quartz schema cmp)
+                      └─ Docker build check, no push
 
 push to main ─────► Pre-deploy (cd-pre-deploy.yml)          nothing is deployed
-                      ├─ build + test        ─┐ in parallel
-                      ├─ image cache warm-up ─┘
-                      ├─ push image :<sha>, :sha-<short>, :main, :latest   (only if tests pass)
-                      └─ validate manifests (kustomize + kubeconform, Quartz schema cmp)
+                      ├─ build + test, validate manifests
+                      └─ push image :<sha>, :sha-<short>, :main, :latest   (only if checks pass)
 
 push tag vX.Y.Z ──► Release (cd-release.yml)
                       ├─ verify SemVer tag, commit is on main
-                      ├─ build + test + push image, only if :<sha> is missing
+                      ├─ wait for the :<sha> image from Pre-deploy (never builds)
                       ├─ retag :<sha> → :vX.Y.Z  (same digest, immutable)
                       ├─ GitHub Release with generated notes
                       └─ Deploy (cd-deploy.yml)   [self-hosted homelab-runner]
                            ⏸ approval on `production` environment
-                           create secrets → upsert Argo CD app
-                           pin revision + image to vX.Y.Z → sync → wait healthy
+                           create secrets → upsert Argo CD app pinned to vX.Y.Z
+                           → sync → wait healthy → smoke test
 ```
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `ci-build-test.yml` | PR, manual, reused | Build and test |
-| `ci-docker-build.yml` | PR | Docker build check (no push) |
-| `build-image.yml` | reused only | Shared image build (`push: false` cache warm-up / `push: true`) |
-| `cd-pre-deploy.yml` | push to `main` | Test, publish `:<sha>` image, validate manifests |
+| `ci-build-test.yml` | PR, manual, reused | Build and test, validate manifests, Docker build check (PR only, no push) |
+| `build-image.yml` | reused only | Shared image build (`push: false` PR check / `push: true`) |
+| `cd-pre-deploy.yml` | push to `main` | Run all checks, publish `:<sha>` image |
 | `cd-release.yml` | tag `vX.Y.Z` | Version the image, GitHub Release, call Deploy |
 | `cd-deploy.yml` | called by Release, manual | Approved rollout through Argo CD; manual run = rollback |
 
